@@ -587,11 +587,10 @@ function ledgerHtml(lg, payment){
   const title = b > 0 ? `💰 你目前的餘額：<b>${money(b)}</b>`
     : b < 0 ? `🧾 尚有待補款項：<b>${money(-b)}</b>` : `💰 目前餘額：<b>NT$ 0</b>`;
   const sub = b > 0 ? '可折抵之後的訂單、補款或通販，使用方式可以私訊官方帳號 💙'
-    : b < 0 ? '請匯款補齊後私訊告知，謝謝 🙏' : '';
+    : '';   // 待補款項只顯示金額與紀錄，不要求客人另外匯款
   return `<div class="ocard ledger ${b < 0 ? 'neg' : ''}">
     <h3>${title}</h3>
     ${sub ? `<div class="empty">${sub}</div>` : ''}
-    ${b < 0 && payment ? `<div class="pay" style="margin-top:8px">匯款資訊：${esc(payment)}</div>` : ''}
     <details><summary>查看紀錄（${lg.entries.length} 筆）</summary>
       <table class="summary">${lg.entries.map(e => `<tr><td>${esc(e.date)}${e.date ? '　' : ''}${esc(e.note)}</td>
         <td class="${e.amount < 0 ? 'minus' : 'plus'}">${e.amount < 0 ? '−' : '+'} ${money(Math.abs(e.amount))}</td></tr>`).join('')}</table>
