@@ -95,6 +95,12 @@
   .items .nm{display:block}
   .items tr.off .nm,.items tr.off .amt{color:var(--muted);text-decoration:line-through}
   .items tr.waitrow td{color:var(--warn) !important}
+  .items tr.donerow td{color:var(--muted) !important}
+  .ledger{border-left:5px solid var(--accent)}
+  .ledger.neg{border-left-color:var(--err)}
+  .ledger details{margin-top:8px;font-size:.9rem}
+  .ledger summary{cursor:pointer;color:var(--accent);font-weight:600}
+  .ledger .plus{color:var(--ok);white-space:nowrap} .ledger .minus{color:var(--err);white-space:nowrap}
   .items tr.refund td{color:var(--err);font-size:.88rem;border-bottom:0;padding-top:8px}
   .refundBox{border:1px dashed #e7c27d;background:#fffcf5;border-radius:12px;padding:12px 14px;margin-bottom:14px}
   .refundBox .radios{margin:6px 0 2px}
@@ -244,7 +250,8 @@ function demoApi(p){
     (un.length ? un : o.items.filter(i => ok(i) && i.pay === '已回報，待對帳')).forEach(i => i.pay = '已回報，待對帳');
     Object.assign(o, { payStatus: '已回報，待對帳', last5: p.last5, reportAmount: Number(p.amount), reportDate: p.date.replace(/-/g, '/') });
   }
-  return { ok: true, orders: mine.map(view), payment: '（預覽模式）銀行代碼 000　帳號 12345678' };
+  return { ok: true, orders: mine.map(view), payment: '（預覽模式）銀行代碼 000　帳號 12345678',
+    ledger: { balance: 60, entries: [{ date: '2026/12/01', amount: 60, note: '無卡存款多匯（預覽範例）' }] } };
 }
 
 async function load(){
@@ -468,13 +475,18 @@ async function submitOrder(e){
   payload.pickup = CONFIG.SHIPPING;
   payload.group = gcode;
   payload.items = items;
-  btn.disabled = true; btn.textContent = '送出中…';
-  try {
-    const data = await api(payload);
-    if (!data.ok) throw new Error(data.error || '送出失敗');
+  const total = cartLines().reduce((s, l) => s + l.subtotal, 0);
+  // 用台灣時間比對（系統記錄的下單時間是台灣時間），避免客人手機時區不同造成誤判
+  const tpeNow = () => new Date(new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit',
+    day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date()).replace(/-/g, '/'));
+  const startedAt = tpeNow().getTime();
+  btn.disabled = true; btn.textContent = '送出中，請勿關閉頁面…';
+
+  const showSuccess = (orderId, amount, payment, note) => {
     msg.className = 'msg ok';
-    msg.innerHTML = `✅ 訂單已送出！訂單編號 <b>${esc(data.orderId)}</b>，金額 <b>${money(data.total)}</b>（不含國際運費、稅金與境內運）\n` +
-      (data.payment ? `匯款資訊：${esc(data.payment)}\n` : '') +
+    msg.innerHTML = (note ? note + '\n' : '') +
+      `✅ 訂單已送出！訂單編號 <b>${esc(orderId)}</b>，金額 <b>${money(amount)}</b>（不含國際運費、稅金與境內運）\n` +
+      (payment ? `匯款資訊：${esc(payment)}\n` : '') +
       `下單完畢請盡速匯款，如無匯款則不進行下單作業；已完成匯款可至「查詢訂單・匯款回報」分頁填寫匯款資訊，後續訂單資訊與狀態可直接於該分頁查詢。\n` +
       (CONFIG.COMMUNITY_URL ? `團務進度與到貨、出貨通知會在 LINE 社群公告，還沒加入的話記得加入喔！\n${lineBtn()}\n` : '') +
       `<button type="button" class="btn link" id="toReport">前往匯款回報 →</button>`;
@@ -483,6 +495,37 @@ async function submitOrder(e){
     carts[gcode] = {};
     f.elements.note.value = ''; f.elements.agree.checked = false;
     renderGrid(); renderCart();
+  };
+
+  // 網路斷線或系統忙碌時，訂單其實可能已經寫進去了 → 先查一次，避免客人重複下單
+  const findJustPlaced = async () => {
+    try {
+      const r = await api({ action: 'lookup', account: payload.account, phone: payload.phone });
+      if (!r.ok) return null;
+      const g = group();
+      const sig = list => list.map(i => `${i.name}|${i.spec || ''}|${i.qty}`).sort().join('#');
+      const want = sig(cartLines().map(l => ({ name: l.p.name, spec: l.spec, qty: l.qty })));
+      const o = r.orders.find(o => o.group === g.title &&
+        sig(o.items) === want &&
+        Math.abs(new Date(o.time.replace(/-/g, '/')) - startedAt) < 10 * 60 * 1000);
+      return o ? { order: o, payment: r.payment } : null;
+    } catch (e) { return null; }
+  };
+
+  try {
+    let data;
+    try {
+      data = await api(payload);
+    } catch (netErr) {
+      // 連線中斷（Failed to fetch）或回應不完整
+      btn.textContent = '確認訂單狀態中…';
+      await new Promise(r => setTimeout(r, 2500));
+      const hit = await findJustPlaced();
+      if (hit) { showSuccess(hit.order.id, hit.order.total || total, hit.payment, '（剛剛網路有點不穩，已幫你確認訂單有送出成功）'); return; }
+      throw new Error('網路連線不穩，訂單沒有送出成功。請稍等幾秒再按一次「送出訂單」，購物車內容都還在 🙏');
+    }
+    if (!data.ok) throw new Error(data.error || '送出失敗');
+    showSuccess(data.orderId, data.total, data.payment);
   } catch (err) {
     msg.className = 'msg err';
     msg.textContent = '送出失敗：' + err.message;
@@ -537,8 +580,27 @@ function badge(text, small){
   return `<span class="badge ${cls}${small ? ' sm' : ''}">${esc(text)}</span>`;
 }
 
+// 客人的餘額（剩餘款項）：正數＝在團主這邊的餘額，負數＝待補款
+function ledgerHtml(lg, payment){
+  if (!lg || !lg.entries || !lg.entries.length) return '';
+  const b = lg.balance;
+  const title = b > 0 ? `💰 你目前的餘額：<b>${money(b)}</b>`
+    : b < 0 ? `🧾 尚有待補款項：<b>${money(-b)}</b>` : `💰 目前餘額：<b>NT$ 0</b>`;
+  const sub = b > 0 ? '可折抵之後的訂單、補款或通販，使用方式可以私訊官方帳號 💙'
+    : b < 0 ? '請匯款補齊後私訊告知，謝謝 🙏' : '';
+  return `<div class="ocard ledger ${b < 0 ? 'neg' : ''}">
+    <h3>${title}</h3>
+    ${sub ? `<div class="empty">${sub}</div>` : ''}
+    ${b < 0 && payment ? `<div class="pay" style="margin-top:8px">匯款資訊：${esc(payment)}</div>` : ''}
+    <details><summary>查看紀錄（${lg.entries.length} 筆）</summary>
+      <table class="summary">${lg.entries.map(e => `<tr><td>${esc(e.date)}${e.date ? '　' : ''}${esc(e.note)}</td>
+        <td class="${e.amount < 0 ? 'minus' : 'plus'}">${e.amount < 0 ? '−' : '+'} ${money(Math.abs(e.amount))}</td></tr>`).join('')}</table>
+    </details>
+  </div>`;
+}
+
 function showOrders(data, okId, refundOkId){
-  $('#orderResult').innerHTML =
+  $('#orderResult').innerHTML = ledgerHtml(data.ledger, data.payment) +
     `<div class="empty">共找到 ${data.orders.length} 筆訂單（新的在最上面）</div>` +
     data.orders.map(o => orderCard(o, data.payment, okId === o.id, refundOkId === o.id)).join('');
   document.querySelectorAll('.refundForm').forEach(ff => {
@@ -589,14 +651,14 @@ function showOrders(data, okId, refundOkId){
 
 function refundHtml(o, ok){
   const rf = o.refund || {};
-  if (!rf.needed && !rf.method) return '';
+  if (!rf.needed) return '';   // 已退款完成（或沒有需要處理的品項）就不顯示
   const done = rf.method === '退款'
     ? `已填寫：退款至銀行代碼 <b>${esc(rf.bank)}</b>，帳號末四碼 <b>${esc(rf.accountTail)}</b>${rf.name ? `（戶名 ${esc(rf.name)}）` : ''}`
     : rf.method ? '已選擇：<b>保留款項，等後續通販</b>' : '';
   const waiting = rf.method === '保留等通販';
   return `<div class="refundBox">
     <b>💸 未購入商品處理</b>
-    <div class="empty">未購入商品金額 <b>${money(rf.amount)}</b>，請選擇處理方式${rf.method ? '，如需修改可以重新送出' : ''}。</div>
+    ${rf.needed ? `<div class="empty">未購入商品金額 <b>${money(rf.amount)}</b>，請選擇處理方式${rf.method ? '，如需修改可以重新送出' : ''}。</div>` : ''}
     ${done ? `<div class="notice">${done}${rf.time ? `<br><small>填寫時間：${esc(rf.time)}</small>` : ''}</div>` : ''}
     ${rf.needed ? `<form class="refundForm" data-id="${esc(o.id)}" novalidate>
       <div class="radios">
@@ -611,17 +673,28 @@ function refundHtml(o, ok){
       <button class="btn primary" type="submit">${rf.method ? '更新處理方式' : '送出'}</button>
     </form>` : ''}
     <div class="msg ${ok ? 'ok' : ''}">${!ok ? '' : waiting
-      ? '✅ 已幫你保留款項，品項狀態已改成「等待通販」，有通販消息會在社群公告 💙'
+      ? '✅ 已幫你保留款項，品項狀態已改成「等待通販」，保留的金額也會顯示在上方的「餘額」裡，有通販消息會在社群公告 💙'
       : '✅ 已收到你的退款資料，處理後付款狀態會改成「已退款」，謝謝你的耐心 💙'}</div>
   </div>`;
 }
 
 function orderCard(o, payment, justReported, refundOk){
-  const items = o.items.map(i => ({ ...i, status: i.status || o.status, pay: i.pay || o.payStatus }));
-  const off = items.filter(i => INACTIVE.includes(i.status));
+  const isRefunded = i => INACTIVE.includes(i.status) && i.pay === '已退款';
+  // 已退款完成的品項排到最後面
+  const items = o.items.map(i => ({ ...i, status: i.status || o.status, pay: i.pay || o.payStatus }))
+    .map((i, idx) => ({ i, idx })).sort((a, b) => (isRefunded(a.i) - isRefunded(b.i)) || (a.idx - b.idx)).map(x => x.i);
+  const refunded = items.filter(isRefunded);
+  const refundedAmt = refunded.reduce((s, i) => s + i.subtotal, 0);
+  // 還沒退款完成的未購入品項，才需要提醒
+  const off = items.filter(i => INACTIVE.includes(i.status) && !isRefunded(i));
   const offAmt = off.reduce((s, i) => s + i.subtotal, 0);
   const wait = items.filter(i => i.status === WAIT);
   const waitAmt = wait.reduce((s, i) => s + i.subtotal, 0);
+  // 等待通販分兩種：款項保留中／沒有保留款項（例如保留的錢已折抵其他品項，剩下的記在餘額）
+  const waitHeld = wait.filter(i => i.pay === '保留款項');
+  const waitOther = wait.filter(i => i.pay !== '保留款項');
+  const waitHeldAmt = waitHeld.reduce((s, i) => s + i.subtotal, 0);
+  const waitOtherAmt = waitOther.reduce((s, i) => s + i.subtotal, 0);
   const payable = items.filter(i => !INACTIVE.includes(i.status) && i.status !== WAIT);
   const allOff = o.allInactive || (items.length && !payable.length);
   // 付款進度（只看需要付款的品項）：補單的品項可以單獨匯款
@@ -654,10 +727,11 @@ function orderCard(o, payment, justReported, refundOk){
       ${o.tracking ? `<dt>出貨單號</dt><dd><b>${esc(o.tracking)}</b></dd>` : ''}
     </dl>
     ${off.length && !allOff ? `<div class="notice">⚠️ 有 ${off.length} 項商品未購入成功，該品項金額 ${money(offAmt)} 會退款給你（或依私訊討論的方式處理）。</div>` : ''}
-    ${wait.length ? `<div class="notice">⏳ 有 ${wait.length} 項商品等待後續通販，款項 ${money(waitAmt)} 保留中，有消息會在社群公告。</div>` : ''}
+    ${waitHeld.length ? `<div class="notice">⏳ 有 ${waitHeld.length} 項商品等待後續通販，款項 ${money(waitHeldAmt)} 保留中，有消息會在社群公告。</div>` : ''}
+    ${waitOther.length ? `<div class="notice">⏳ 有 ${waitOther.length} 項商品等待後續通販，目前沒有保留這筆款項，有通販時會再通知你付款。</div>` : ''}
     <table class="summary items">${items.map(i => {
       const isOff = INACTIVE.includes(i.status);
-      const showPay = (isOff && /退款/.test(i.pay)) || (payMixed && payable.includes(i));
+      const showPay = (isOff && /退款/.test(i.pay)) || (payMixed && payable.includes(i)) || i.status === WAIT;
       return `<tr class="${isOff ? 'off' : ''}">
         <td><span class="nm">${esc(i.name)}${i.spec ? `（${esc(i.spec)}）` : ''} × ${i.qty}</span>
           ${mixed || isOff ? badge(i.status, true) : ''}${showPay ? ' ' + badge(i.pay, true) : ''}</td>
@@ -665,13 +739,15 @@ function orderCard(o, payment, justReported, refundOk){
     }).join('')}
       <tr class="total"><td>${TOTAL_NOTE}</td><td>${money(o.total)}</td></tr>
       ${offAmt && !allOff ? `<tr class="refund"><td>未購入商品（退款）</td><td>− ${money(offAmt)}</td></tr>` : ''}
-      ${waitAmt && !allOff ? `<tr class="refund waitrow"><td>等待通販（款項保留）</td><td>${money(waitAmt)}</td></tr>` : ''}
-      ${(offAmt || waitAmt) && !allOff ? `<tr class="total"><td>目前已購入商品金額</td><td>${money(o.total - offAmt - waitAmt)}</td></tr>` : ''}
+      ${waitHeldAmt && !allOff ? `<tr class="refund waitrow"><td>等待通販（款項保留）</td><td>${money(waitHeldAmt)}</td></tr>` : ''}
+      ${waitOtherAmt && !allOff ? `<tr class="refund waitrow"><td>等待通販（尚未收款）</td><td>${money(waitOtherAmt)}</td></tr>` : ''}
+      ${refundedAmt && !allOff ? `<tr class="refund donerow"><td>已退款商品</td><td>− ${money(refundedAmt)}</td></tr>` : ''}
+      ${(offAmt || waitAmt || refundedAmt) && !allOff ? `<tr class="total"><td>目前已購入商品金額</td><td>${money(o.total - offAmt - waitAmt - refundedAmt)}</td></tr>` : ''}
     </table>
     <div class="sub">
       ${refundHtml(o, refundOk)}
       ${allOff ? (wait.length && !off.length
-          ? `<div class="empty">這筆訂單的商品目前都在等待後續通販，款項保留中，有消息會在社群公告 💙</div>`
+          ? `<div class="empty">這筆訂單的商品目前都在等待後續通販${waitOther.length ? '' : '，款項保留中'}，有消息會在社群公告 💙</div>`
           : wait.length
           ? `<div class="empty">這筆訂單目前沒有需要匯款的品項，未購入的品項會依你選擇的方式處理，有問題請私訊聯絡我 🙏</div>`
           : `<div class="empty">這筆訂單的商品都沒有購入成功${/退款/.test(items[0].pay) ? `，目前退款狀態：${badge(items[0].pay, true)}` : ''}，如已匯款會全額退款，有問題請私訊聯絡我 🙏</div>`)
