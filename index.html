@@ -183,6 +183,7 @@ const DEMO_DATA = {
   ]
 };
 const demoOrders = [];
+const demoLedger = { balance: 60, entries: [{ date: '2026/12/01', amount: 60, note: '無卡存款多匯（預覽範例）' }], pendingRefund: null };
 
 let DATA = null, gcode = '', cat = '全部', page = 'order', lastLookup = null;
 const carts = {}; // 每團各自的購物車：carts[團代碼]['商品編號|規格'] = 數量
@@ -228,6 +229,9 @@ function demoApi(p){
   }
   const mine = demoOrders.filter(o => o.account === norm(p.account) && o.phone === p.phone);
   if (!mine.length) return { ok: false, error: '查不到訂單（預覽模式請先下一筆單再查詢）' };
+  if (p.action === 'balanceRefund'){
+    demoLedger.pendingRefund = { amount: demoLedger.balance, bank: p.refundBank, accountTail: String(p.refundAccount).slice(-4), name: String(p.refundName).slice(0, 1) + '○', time: '2026/12/08 10:00' };
+  }
   if (p.action === 'refund'){
     const o = mine.find(x => x.id === p.orderId);
     o.items.forEach(i => {
@@ -251,7 +255,7 @@ function demoApi(p){
     Object.assign(o, { payStatus: '已回報，待對帳', last5: p.last5, reportAmount: Number(p.amount), reportDate: p.date.replace(/-/g, '/') });
   }
   return { ok: true, orders: mine.map(view), payment: '（預覽模式）銀行代碼 000　帳號 12345678',
-    ledger: { balance: 60, entries: [{ date: '2026/12/01', amount: 60, note: '無卡存款多匯（預覽範例）' }] } };
+    ledger: { ...demoLedger } };
 }
 
 async function load(){
@@ -576,7 +580,7 @@ const INACTIVE = ['購入失敗', '已取消'];
 const WAIT = '等待通販';
 
 function badge(text, small){
-  const cls = /已付款|已完成|已寄出|已退款/.test(text) ? 'ok' : /待對帳|已採購|已到貨|已確認|待退款|等待通販|保留款項/.test(text) ? 'wait' : /未付款|取消|購入失敗/.test(text) ? 'no' : '';
+  const cls = /已付款|已完成|已寄出|已退款|已轉購物金/.test(text) ? 'ok' : /待對帳|已採購|已到貨|已確認|待退款|等待通販|保留款項/.test(text) ? 'wait' : /未付款|取消|購入失敗/.test(text) ? 'no' : '';
   return `<span class="badge ${cls}${small ? ' sm' : ''}">${esc(text)}</span>`;
 }
 
@@ -588,9 +592,22 @@ function ledgerHtml(lg, payment){
     : b < 0 ? `🧾 尚有待補款項：<b>${money(-b)}</b>` : `💰 目前餘額：<b>NT$ 0</b>`;
   const sub = b > 0 ? '可折抵之後的訂單、補款或通販，使用方式可以私訊官方帳號 💙'
     : b < 0 ? '此金額會在二補費用時一併加入計算，不需要另外匯款 ✌️' : '';
+  const pr = lg.pendingRefund;
+  const refundUi = b > 0 ? `
+    ${pr ? `<div class="notice">已申請退款 <b>${money(pr.amount)}</b> 至銀行代碼 <b>${esc(pr.bank)}</b>，帳號末四碼 <b>${esc(pr.accountTail)}</b>${pr.name ? `（戶名 ${esc(pr.name)}）` : ''}，處理中 🙌</div>` : ''}
+    <button type="button" class="btn link" id="lgToggle" style="color:var(--accent)">${pr ? '修改退款資料' : '想把餘額退回？點我申請退款'}</button>
+    <form id="lgRefund" hidden novalidate>
+      <div class="empty" style="margin-top:8px">將退回目前餘額 <b>${money(b)}</b>，送出後會由團主處理轉帳。</div>
+      <label>退款銀行代碼 <span class="req">*</span></label><input name="rfBank" inputmode="numeric" maxlength="3" placeholder="3 碼數字，例：822">
+      <label>帳號 <span class="req">*</span></label><input name="rfAccount" inputmode="numeric" maxlength="24" placeholder="只填數字">
+      <label>戶名 <span class="req">*</span></label><input name="rfName" maxlength="30">
+      <button class="btn primary" type="submit">${pr ? '更新退款資料' : '送出退款申請'}</button>
+    </form>
+    <div class="msg" id="lgMsg"></div>` : '';
   return `<div class="ocard ledger ${b < 0 ? 'neg' : ''}">
     <h3>${title}</h3>
     ${sub ? `<div class="empty">${sub}</div>` : ''}
+    ${refundUi}
     <details><summary>查看紀錄（${lg.entries.length} 筆）</summary>
       <table class="summary">${lg.entries.map(e => `<tr><td>${esc(e.date)}${e.date ? '　' : ''}${esc(e.note)}</td>
         <td class="${e.amount < 0 ? 'minus' : 'plus'}">${e.amount < 0 ? '−' : '+'} ${money(Math.abs(e.amount))}</td></tr>`).join('')}</table>
@@ -598,10 +615,37 @@ function ledgerHtml(lg, payment){
   </div>`;
 }
 
+function bindLedgerRefund(okMsg){
+  const tg = $('#lgToggle'), ff = $('#lgRefund'), msg = $('#lgMsg');
+  if (!tg || !ff) return;
+  if (okMsg){ msg.className = 'msg ok'; msg.textContent = okMsg; }
+  tg.onclick = () => { ff.hidden = !ff.hidden; };
+  ff.onsubmit = async e => {
+    e.preventDefault();
+    msg.className = 'msg';
+    const body = { action: 'balanceRefund', ...lastLookup,
+      refundBank: ff.elements.rfBank.value.replace(/\D/g, ''), refundAccount: ff.elements.rfAccount.value.replace(/\D/g, ''), refundName: ff.elements.rfName.value.trim() };
+    const err = !/^\d{3}$/.test(body.refundBank) ? '銀行代碼請填 3 碼數字' : (body.refundAccount.length < 6 || body.refundAccount.length > 20) ? '帳號請填 6～20 位數字' : !body.refundName ? '請填寫戶名' : '';
+    if (err){ msg.className = 'msg err'; msg.textContent = err; return; }
+    const btn = ff.querySelector('button'); btn.disabled = true; btn.textContent = '送出中…';
+    try {
+      const res = await api(body);
+      if (!res.ok) throw new Error(res.error);
+      showOrders(res);
+      bindLedgerRefund('✅ 已收到你的退款申請，處理完成後餘額會歸零，謝謝你 💙');
+      $('#orderResult').scrollIntoView({ behavior: 'smooth' });
+    } catch (e2) {
+      msg.className = 'msg err'; msg.textContent = '送出失敗：' + e2.message;
+      btn.disabled = false; btn.textContent = '送出退款申請';
+    }
+  };
+}
+
 function showOrders(data, okId, refundOkId){
   $('#orderResult').innerHTML = ledgerHtml(data.ledger, data.payment) +
     `<div class="empty">共找到 ${data.orders.length} 筆訂單（新的在最上面）</div>` +
     data.orders.map(o => orderCard(o, data.payment, okId === o.id, refundOkId === o.id)).join('');
+  bindLedgerRefund();
   document.querySelectorAll('.refundForm').forEach(ff => {
     const method = () => (ff.querySelector('[name=method]:checked') || {}).value || '退款';
     const toggle = () => { ff.querySelector('.bankFields').hidden = method() === '等通販'; };
@@ -678,7 +722,7 @@ function refundHtml(o, ok){
 }
 
 function orderCard(o, payment, justReported, refundOk){
-  const isRefunded = i => INACTIVE.includes(i.status) && i.pay === '已退款';
+  const isRefunded = i => INACTIVE.includes(i.status) && (i.pay === '已退款' || i.pay === '已轉購物金');
   // 已退款完成的品項排到最後面
   const items = o.items.map(i => ({ ...i, status: i.status || o.status, pay: i.pay || o.payStatus }))
     .map((i, idx) => ({ i, idx })).sort((a, b) => (isRefunded(a.i) - isRefunded(b.i)) || (a.idx - b.idx)).map(x => x.i);
@@ -730,7 +774,7 @@ function orderCard(o, payment, justReported, refundOk){
     ${waitOther.length ? `<div class="notice">⏳ 有 ${waitOther.length} 項商品等待後續通販，目前沒有保留這筆款項，有通販時會再通知你付款。</div>` : ''}
     <table class="summary items">${items.map(i => {
       const isOff = INACTIVE.includes(i.status);
-      const showPay = (isOff && /退款/.test(i.pay)) || (payMixed && payable.includes(i)) || i.status === WAIT;
+      const showPay = (isOff && /退款|購物金/.test(i.pay)) || (payMixed && payable.includes(i)) || i.status === WAIT;
       return `<tr class="${isOff ? 'off' : ''}">
         <td><span class="nm">${esc(i.name)}${i.spec ? `（${esc(i.spec)}）` : ''} × ${i.qty}</span>
           ${mixed || isOff ? badge(i.status, true) : ''}${showPay ? ' ' + badge(i.pay, true) : ''}</td>
@@ -740,7 +784,7 @@ function orderCard(o, payment, justReported, refundOk){
       ${offAmt && !allOff ? `<tr class="refund"><td>未購入商品（退款）</td><td>− ${money(offAmt)}</td></tr>` : ''}
       ${waitHeldAmt && !allOff ? `<tr class="refund waitrow"><td>等待通販（款項保留）</td><td>${money(waitHeldAmt)}</td></tr>` : ''}
       ${waitOtherAmt && !allOff ? `<tr class="refund waitrow"><td>等待通販（尚未收款）</td><td>${money(waitOtherAmt)}</td></tr>` : ''}
-      ${refundedAmt && !allOff ? `<tr class="refund donerow"><td>已退款商品</td><td>− ${money(refundedAmt)}</td></tr>` : ''}
+      ${refundedAmt && !allOff ? `<tr class="refund donerow"><td>已退款／轉購物金商品</td><td>− ${money(refundedAmt)}</td></tr>` : ''}
       ${(offAmt || waitAmt || refundedAmt) && !allOff ? `<tr class="total"><td>目前已購入商品金額</td><td>${money(o.total - offAmt - waitAmt - refundedAmt)}</td></tr>` : ''}
     </table>
     <div class="sub">
