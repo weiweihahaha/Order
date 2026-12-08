@@ -735,7 +735,9 @@ function orderCard(o, payment, justReported, refundOk){
   const waitAmt = wait.reduce((s, i) => s + i.subtotal, 0);
   // 等待通販分兩種：款項保留中／沒有保留款項（例如保留的錢已折抵其他品項，剩下的記在餘額）
   const waitHeld = wait.filter(i => i.pay === '保留款項');
-  const waitOther = wait.filter(i => i.pay !== '保留款項');
+  const waitCredit = wait.filter(i => i.pay === '已轉購物金');
+  const waitOther = wait.filter(i => i.pay !== '保留款項' && i.pay !== '已轉購物金');
+  const waitCreditAmt = waitCredit.reduce((s, i) => s + i.subtotal, 0);
   const waitHeldAmt = waitHeld.reduce((s, i) => s + i.subtotal, 0);
   const waitOtherAmt = waitOther.reduce((s, i) => s + i.subtotal, 0);
   const payable = items.filter(i => !INACTIVE.includes(i.status) && i.status !== WAIT);
@@ -771,6 +773,7 @@ function orderCard(o, payment, justReported, refundOk){
     </dl>
     ${off.length && !allOff ? `<div class="notice">⚠️ 有 ${off.length} 項商品未購入成功，該品項金額 ${money(offAmt)} 會退款給你（或依私訊討論的方式處理）。</div>` : ''}
     ${waitHeld.length ? `<div class="notice">⏳ 有 ${waitHeld.length} 項商品等待後續通販，款項 ${money(waitHeldAmt)} 保留中，有消息會在社群公告。</div>` : ''}
+    ${waitCredit.length ? `<div class="notice">⏳ 有 ${waitCredit.length} 項商品等待後續通販，款項 ${money(waitCreditAmt)} 已轉為購物金（見上方餘額），通販買到時會從餘額折抵。</div>` : ''}
     ${waitOther.length ? `<div class="notice">⏳ 有 ${waitOther.length} 項商品等待後續通販，目前沒有保留這筆款項，有通販時會再通知你付款。</div>` : ''}
     <table class="summary items">${items.map(i => {
       const isOff = INACTIVE.includes(i.status);
@@ -783,6 +786,7 @@ function orderCard(o, payment, justReported, refundOk){
       <tr class="total"><td>${TOTAL_NOTE}</td><td>${money(o.total)}</td></tr>
       ${offAmt && !allOff ? `<tr class="refund"><td>未購入商品（退款）</td><td>− ${money(offAmt)}</td></tr>` : ''}
       ${waitHeldAmt && !allOff ? `<tr class="refund waitrow"><td>等待通販（款項保留）</td><td>${money(waitHeldAmt)}</td></tr>` : ''}
+      ${waitCreditAmt && !allOff ? `<tr class="refund waitrow"><td>等待通販（款項已轉購物金）</td><td>${money(waitCreditAmt)}</td></tr>` : ''}
       ${waitOtherAmt && !allOff ? `<tr class="refund waitrow"><td>等待通販（尚未收款）</td><td>${money(waitOtherAmt)}</td></tr>` : ''}
       ${refundedAmt && !allOff ? `<tr class="refund donerow"><td>已退款／轉購物金商品</td><td>− ${money(refundedAmt)}</td></tr>` : ''}
       ${(offAmt || waitAmt || refundedAmt) && !allOff ? `<tr class="total"><td>目前已購入商品金額</td><td>${money(o.total - offAmt - waitAmt - refundedAmt)}</td></tr>` : ''}
@@ -790,7 +794,7 @@ function orderCard(o, payment, justReported, refundOk){
     <div class="sub">
       ${refundHtml(o, refundOk)}
       ${allOff ? (wait.length && !off.length
-          ? `<div class="empty">這筆訂單的商品目前都在等待後續通販${waitOther.length ? '' : '，款項保留中'}，有消息會在社群公告 💙</div>`
+          ? `<div class="empty">這筆訂單的商品目前都在等待後續通販${waitHeld.length && !waitOther.length && !waitCredit.length ? '，款項保留中' : waitCredit.length && !waitOther.length && !waitHeld.length ? '，款項已轉為購物金' : ''}，有消息會在社群公告 💙</div>`
           : wait.length
           ? `<div class="empty">這筆訂單目前沒有需要匯款的品項，未購入的品項會依你選擇的方式處理，有問題請私訊聯絡我 🙏</div>`
           : `<div class="empty">這筆訂單的商品都沒有購入成功${/退款/.test(items[0].pay) ? `，目前退款狀態：${badge(items[0].pay, true)}` : ''}，如已匯款會全額退款，有問題請私訊聯絡我 🙏</div>`)
