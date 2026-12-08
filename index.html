@@ -585,7 +585,7 @@ function badge(text, small){
 }
 
 // 客人的餘額（剩餘款項）：正數＝在團主這邊的餘額，負數＝待補款
-function ledgerHtml(lg, payment){
+function ledgerHtml(lg, payment, orders){
   if (!lg || !lg.entries || !lg.entries.length) return '';
   const b = lg.balance;
   const title = b > 0 ? `💰 你目前的餘額：<b>${money(b)}</b>`
@@ -593,11 +593,16 @@ function ledgerHtml(lg, payment){
   const sub = b > 0 ? '可折抵之後的訂單、補款或通販，使用方式可以私訊官方帳號 💙'
     : b < 0 ? '此金額會在二補費用時一併加入計算，不需要另外匯款 ✌️' : '';
   const pr = lg.pendingRefund;
-  const refundUi = b > 0 ? `
+  // 等通販保留中的錢（綁定在訂單上）→ 只能到該訂單的「未購入商品處理」改退款，這裡不能重複申請
+  let held = 0;
+  (orders || []).forEach(o => o.items.forEach(i => { if (i.status === WAIT && i.pay === '保留款項') held += i.subtotal; }));
+  const free = Math.max(0, b - held);
+  const heldNote = b > 0 && held > 0 ? `<div class="empty" style="margin-top:4px">其中 <b>${money(Math.min(held, b))}</b> 是等通販的保留款項，如果想改成退款，請到下方該訂單的「未購入商品處理」選擇申請退款。</div>` : '';
+  const refundUi = free > 0 ? `
     ${pr ? `<div class="notice">已申請退款 <b>${money(pr.amount)}</b> 至銀行代碼 <b>${esc(pr.bank)}</b>，帳號末四碼 <b>${esc(pr.accountTail)}</b>${pr.name ? `（戶名 ${esc(pr.name)}）` : ''}，處理中 🙌</div>` : ''}
     <button type="button" class="btn link" id="lgToggle" style="color:var(--accent)">${pr ? '修改退款資料' : '想把餘額退回？點我申請退款'}</button>
     <form id="lgRefund" hidden novalidate>
-      <div class="empty" style="margin-top:8px">將退回目前餘額 <b>${money(b)}</b>，送出後會由團主處理轉帳。</div>
+      <div class="empty" style="margin-top:8px">將退回可退款的餘額 <b>${money(free)}</b>，送出後會由團主處理轉帳。</div>
       <label>退款銀行代碼 <span class="req">*</span></label><input name="rfBank" inputmode="numeric" maxlength="3" placeholder="3 碼數字，例：822">
       <label>帳號 <span class="req">*</span></label><input name="rfAccount" inputmode="numeric" maxlength="24" placeholder="只填數字">
       <label>戶名 <span class="req">*</span></label><input name="rfName" maxlength="30">
@@ -607,6 +612,8 @@ function ledgerHtml(lg, payment){
   return `<div class="ocard ledger ${b < 0 ? 'neg' : ''}">
     <h3>${title}</h3>
     ${sub ? `<div class="empty">${sub}</div>` : ''}
+    ${heldNote}
+    ${!refundUi && pr ? `<div class="notice">已申請退款 <b>${money(pr.amount)}</b>，處理中 🙌</div>` : ''}
     ${refundUi}
     <details><summary>查看紀錄（${lg.entries.length} 筆）</summary>
       <table class="summary">${lg.entries.map(e => `<tr><td>${esc(e.date)}${e.date ? '　' : ''}${esc(e.note)}</td>
@@ -642,7 +649,7 @@ function bindLedgerRefund(okMsg){
 }
 
 function showOrders(data, okId, refundOkId){
-  $('#orderResult').innerHTML = ledgerHtml(data.ledger, data.payment) +
+  $('#orderResult').innerHTML = ledgerHtml(data.ledger, data.payment, data.orders) +
     `<div class="empty">共找到 ${data.orders.length} 筆訂單（新的在最上面）</div>` +
     data.orders.map(o => orderCard(o, data.payment, okId === o.id, refundOkId === o.id)).join('');
   bindLedgerRefund();
